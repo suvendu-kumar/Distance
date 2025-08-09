@@ -6,19 +6,32 @@ import { Button } from "@/components/ui/button";
 
 interface CameraPreviewProps {
   onDistanceUpdate: (distance: number | null) => void;
+  onFaceDataUpdate: (faceWidth: number | null, isCalibrated: boolean) => void;
+  onCalibrate: (knownDistance: number, faceWidthPixels: number) => void;
   threshold: number;
   vibrationEnabled: boolean;
 }
 
-export default function CameraPreview({ onDistanceUpdate, threshold, vibrationEnabled }: CameraPreviewProps) {
+export default function CameraPreview({ onDistanceUpdate, onFaceDataUpdate, onCalibrate, threshold, vibrationEnabled }: CameraPreviewProps) {
   const { videoRef, stream, error, isLoading, requestCamera } = useCamera();
-  const { faceRect, distance } = useFaceDetection(videoRef.current, !!stream);
+  const { faceRect, distance, isCalibrated, calibrate } = useFaceDetection(videoRef.current, !!stream);
   const { vibrate } = useVibration();
 
   // Update parent component with distance
   useEffect(() => {
     onDistanceUpdate(distance);
   }, [distance, onDistanceUpdate]);
+
+  // Update parent component with face data
+  useEffect(() => {
+    onFaceDataUpdate(faceRect?.width || null, isCalibrated);
+  }, [faceRect, isCalibrated, onFaceDataUpdate]);
+
+  // Handle calibration callback
+  const handleCalibrate = (knownDistance: number, faceWidthPixels: number) => {
+    calibrate(knownDistance, faceWidthPixels);
+    onCalibrate(knownDistance, faceWidthPixels);
+  };
 
   // Handle vibration feedback
   useEffect(() => {

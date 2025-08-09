@@ -14,7 +14,7 @@ interface CameraPreviewProps {
 
 export default function CameraPreview({ onDistanceUpdate, onFaceDataUpdate, onCalibrate, threshold, vibrationEnabled }: CameraPreviewProps) {
   const { videoRef, stream, error, isLoading, requestCamera } = useCamera();
-  const { faceRect, distance, isCalibrated, calibrate } = useFaceDetection(videoRef.current, !!stream);
+  const { faceRect, distance, isModelLoaded, calibrate, currentFaceWidth } = useFaceDetection(videoRef.current, !!stream);
   const { vibrate } = useVibration();
 
   // Update parent component with distance
@@ -24,8 +24,8 @@ export default function CameraPreview({ onDistanceUpdate, onFaceDataUpdate, onCa
 
   // Update parent component with face data
   useEffect(() => {
-    onFaceDataUpdate(faceRect?.width || null, isCalibrated);
-  }, [faceRect, isCalibrated, onFaceDataUpdate]);
+    onFaceDataUpdate(currentFaceWidth || null, isModelLoaded);
+  }, [currentFaceWidth, isModelLoaded, onFaceDataUpdate]);
 
   // Handle calibration callback
   const handleCalibrate = (knownDistance: number, faceWidthPixels: number) => {
@@ -99,10 +99,12 @@ export default function CameraPreview({ onDistanceUpdate, onFaceDataUpdate, onCa
         )}
 
         {/* Loading State */}
-        {isLoading && (
+        {(isLoading || !isModelLoaded) && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-800 text-white">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
-            <span className="text-sm">Accessing camera...</span>
+            <span className="text-sm">
+              {isLoading ? "Accessing camera..." : "Loading BlazeFace model..."}
+            </span>
           </div>
         )}
       </div>

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Distance Detector (BlazeFace + Vibration)</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface"></script>
+    <style>
+        body { text-align: center; font-family: Arial, sans-serif; }
+        video, canvas { position: absolute; left: 50%; transform: translateX(-50%); }
+        p { font-size: 20px; margin-top: 520px; }
+        button { font-size: 18px; padding: 10px; margin-top: 10px; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <h2>Face Distance Detector (BlazeFace + Vibration)</h2>
+    <video id="video" width="640" height="480" autoplay></video>
+    <canvas id="canvas" width="640" height="480"></canvas>
+    <p id="distance">Distance: Tap Start</p>
+    <button onclick="startDetection()">Start Detection</button>
+
+    <script>
+        const videoElement = document.getElementById('video');
+        const canvasElement = document.getElementById('canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const distanceText = document.getElementById('distance');
+
+        let vibrationCooldown = false;
+
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                videoElement.srcObject = stream;
+            } catch (err) {
+                alert("Camera access denied. Please allow camera permissions.");
+                console.error(err);
+            }
+        }
+
+        async function runFaceDetection() {
+            const model = await blazeface.load();
+            console.log("BlazeFace model loaded!");
+
+            setInterval(async () => {
+                const predictions = await model.estimateFaces(videoElement, false);
+                canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+                if (predictions.length > 0) {
+                    const face = predictions[0];
+                    const x = face.topLeft[0];
+                    const y = face.topLeft[1];
+                    const width = face.bottomRight[0] - x;
+                    const height = face.bottomRight[1] - y;
+
+                    // Draw face box
+                    canvasCtx.strokeStyle = "red";
+                    canvasCtx.lineWidth = 3;
+                    canvasCtx.strokeRect(x, y, width, height);
+
+                    // Estimate distance
+                    const faceWidth = width;
+                    const distance = Math.round(5000 / faceWidth);
+                    distanceText.innerText = `Distance: ${distance} cm`;
+
+                    // Trigger vibration if distance < 25 cm
+                    if (distance < 25 && !vibrationCooldown) {
+                        if ("vibrate" in navigator) {
+                            navigator.vibrate(500); // Vibrate for 500ms
+                        }
+                        vibrationCooldown = true;
+                        setTimeout(() => vibrationCooldown = false, 2000); // Cooldown of 2 sec
+                    }
+                } else {
+                    distanceText.innerText = "No face detected";
+                }
+            }, 300);
+        }
+
+        async function startDetection() {
+            await startCamera();
+            runFaceDetection();
+            document.querySelector("button").style.display = "none"; // Hide button after starting
+        }
+    </script>
+</body>
+</html>

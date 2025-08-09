@@ -18,6 +18,7 @@ export function useFaceDetection(videoElement: HTMLVideoElement | null, isEnable
     isCalibrated: false
   });
   const [isCalibrated, setIsCalibrated] = useState(false);
+  const distanceHistoryRef = useRef<number[]>([]);
 
   // Initialize canvas for processing
   useEffect(() => {
@@ -27,39 +28,116 @@ export function useFaceDetection(videoElement: HTMLVideoElement | null, isEnable
     }
   }, []);
 
-  // Simplified face detection based on center region assumption
+  // Real face detection using contrast and edge detection
   const detectFaceInImage = (imageData: ImageData): FaceRect | null => {
-    const { width, height } = imageData;
+    const { data, width, height } = imageData;
     
-    // For demonstration, we'll assume face is in the center portion of the frame
-    // In a real app, you'd use MediaPipe Face Detection API
-    const centerX = width * 0.5;
-    const centerY = height * 0.4; // Slightly higher than center for face position
+    // Convert to grayscale for better processing
+    const grayData = new Uint8Array(width * height);
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+      grayData[i / 4] = gray;
+    }
+
+    // Find regions with high contrast (likely face features)
+    const edgeMap = new Uint8Array(width * height);
+    const threshold = 30;
     
-    // Estimate face dimensions based on typical proportions
-    const estimatedFaceWidth = width * 0.3; // Face takes ~30% of frame width
-    const estimatedFaceHeight = height * 0.4; // Face takes ~40% of frame height
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const idx = y * width + x;
+        const current = grayData[idx];
+        
+        // Calculate gradient in all directions
+        const gradientX = Math.abs(grayData[idx + 1] - grayData[idx - 1]);
+        const gradientY = Math.abs(grayData[idx + width] - grayData[idx - width]);
+        const gradient = Math.sqrt(gradientX * gradientX + gradientY * gradientY);
+        
+        edgeMap[idx] = gradient > threshold ? 255 : 0;
+      }
+    }
+
+    // Find connected components (potential face regions)
+    const visited = new Uint8Array(width * height);
+    const components: Array<{x: number, y: number, width: number, height: number, size: number}> = [];
     
-    // Create face rectangle centered in the frame
-    const faceRect: FaceRect = {
-      x: centerX - estimatedFaceWidth / 2,
-      y: centerY - estimatedFaceHeight / 2,
-      width: estimatedFaceWidth,
-      height: estimatedFaceHeight
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (edgeMap[idx] && !visited[idx]) {
+          const component = floodFill(edgeMap, visited, x, y, width, height);
+          if (component.size > 100) { // Filter small noise
+            components.push(component);
+          }
+        }
+      }
+    }
+
+    if (components.length === 0) return null;
+
+    // Find the largest component in the upper half of the image (likely face)
+    const upperHalfComponents = components.filter(c => c.y < height * 0.7);
+    if (upperHalfComponents.length === 0) return null;
+    
+    const largestComponent = upperHalfComponents.reduce((max, current) => 
+      current.size > max.size ? current : max
+    );
+
+    // Validate face proportions
+    const aspectRatio = largestComponent.width / largestComponent.height;
+    if (aspectRatio < 0.5 || aspectRatio > 2.0) return null;
+    
+    // Expand the bounding box slightly for better face coverage
+    const padding = 0.2;
+    const expandedWidth = largestComponent.width * (1 + padding);
+    const expandedHeight = largestComponent.height * (1 + padding);
+    
+    return {
+      x: Math.max(0, largestComponent.x - expandedWidth * padding / 2),
+      y: Math.max(0, largestComponent.y - expandedHeight * padding / 2),
+      width: Math.min(width, expandedWidth),
+      height: Math.min(height, expandedHeight)
     };
-    
-    // Add some variation to simulate real detection
-    const variance = 0.1;
-    faceRect.width *= (1 + (Math.random() - 0.5) * variance);
-    faceRect.height *= (1 + (Math.random() - 0.5) * variance);
-    
-    return faceRect;
   };
 
-  // Calculate distance using pinhole camera model
+  // Flood fill algorithm to find connected components
+  const floodFill = (edgeMap: Uint8Array, visited: Uint8Array, startX: number, startY: number, width: number, height: number) => {
+    const stack = [{x: startX, y: startY}];
+    let minX = startX, maxX = startX, minY = startY, maxY = startY;
+    let size = 0;
+    
+    while (stack.length > 0) {
+      const {x, y} = stack.pop()!;
+      const idx = y * width + x;
+      
+      if (x < 0 || x >= width || y < 0 || y >= height || visited[idx] || !edgeMap[idx]) {
+        continue;
+      }
+      
+      visited[idx] = 1;
+      size++;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      
+      // Add neighbors
+      stack.push({x: x + 1, y}, {x: x - 1, y}, {x, y: y + 1}, {x, y: y - 1});
+    }
+    
+    return {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+      size
+    };
+  };
+
+  // Calculate distance using pinhole camera model with improved accuracy
   const calculateDistance = (faceWidthPixels: number): number => {
-    // Known average face width in centimeters
-    const AVERAGE_FACE_WIDTH_CM = 14.5;
+    // Average human face width measured from ear to ear
+    const AVERAGE_FACE_WIDTH_CM = 14.0;
     
     let focalLengthPixels;
     
@@ -67,20 +145,24 @@ export function useFaceDetection(videoElement: HTMLVideoElement | null, isEnable
       // Use calibrated focal length for better accuracy
       focalLengthPixels = calibrationRef.current.focalLength;
     } else {
-      // Estimate camera focal length based on typical smartphone cameras
-      const sensorWidthMM = 5.5; // Typical smartphone sensor width
-      const focalLengthMM = 4.5; // Typical smartphone focal length
+      // More accurate estimation based on common mobile device camera specs
       const videoWidth = canvasRef.current?.width || 640;
+      const videoHeight = canvasRef.current?.height || 480;
       
-      // Calculate focal length in pixels
-      focalLengthPixels = (focalLengthMM * videoWidth) / sensorWidthMM;
+      // Most mobile cameras have 60-80 degree horizontal field of view
+      const horizontalFOVDegrees = 70; // Typical mobile camera FOV
+      const horizontalFOVRadians = (horizontalFOVDegrees * Math.PI) / 180;
+      
+      // Calculate focal length using field of view: f = (image_width / 2) / tan(FOV / 2)
+      focalLengthPixels = (videoWidth / 2) / Math.tan(horizontalFOVRadians / 2);
     }
     
     // Distance = (Real_Width * Focal_Length) / Pixel_Width
     const distanceCM = (AVERAGE_FACE_WIDTH_CM * focalLengthPixels) / faceWidthPixels;
     
-    // Apply some smoothing and bounds
-    return Math.max(15, Math.min(150, distanceCM));
+    // Apply reasonable bounds and round to nearest cm
+    const boundedDistance = Math.max(20, Math.min(200, distanceCM));
+    return Math.round(boundedDistance);
   };
 
   const detectFace = () => {
@@ -108,12 +190,35 @@ export function useFaceDetection(videoElement: HTMLVideoElement | null, isEnable
         
         // Calculate actual distance
         const calculatedDistance = calculateDistance(detectedFace.width);
-        setDistance(Math.round(calculatedDistance));
+        
+        // Apply smoothing to reduce jitter
+        distanceHistoryRef.current.push(calculatedDistance);
+        if (distanceHistoryRef.current.length > 5) {
+          distanceHistoryRef.current.shift(); // Keep last 5 measurements
+        }
+        
+        // Use median filtering for stability
+        const sortedHistory = [...distanceHistoryRef.current].sort((a, b) => a - b);
+        const medianDistance = sortedHistory[Math.floor(sortedHistory.length / 2)];
+        
+        setDistance(Math.round(medianDistance));
+        
+        // Debug logging to verify real calculations
+        if (Math.random() < 0.1) { // Log 10% of the time to avoid spam
+          console.log('Face detected:', {
+            faceWidthPixels: detectedFace.width,
+            calculatedDistance,
+            smoothedDistance: medianDistance,
+            focalLength: calibrationRef.current.focalLength,
+            isCalibrated: calibrationRef.current.isCalibrated
+          });
+        }
       } else {
         // If no face detected, clear previous detection after a delay
         setTimeout(() => {
           setFaceRect(null);
           setDistance(null);
+          distanceHistoryRef.current = []; // Clear history
         }, 1000);
       }
     } catch (error) {
